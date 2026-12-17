@@ -67,6 +67,9 @@ public interface IXmlDownloaderService
     /// excepción; regresa <see cref="AuthResponse"/> con <c>Succeeded=false</c> y <c>Token</c> en
     /// null. El llamador debe revisar <c>Succeeded</c> y <c>Token</c>. Solo los fallos de
     /// transporte/parsing (HTTP, XML) se propagan como excepción.
+    /// <para>Reutiliza el token vigente de la misma credencial y servicio hasta un minuto antes de su expiración;
+    /// en ese caso no llama al SAT y <c>RawRequest</c>/<c>RawResponse</c> llegan en null. El token se descarta
+    /// cuando el SAT lo rechaza (CodEstatus 300) o una operación falla sin CodEstatus.</para>
     /// </remarks>
     /// <param name="base64Cer">Base64 Fiel Certificate</param>
     /// <param name="base64Key">Base64 Fiel PrivateKey</param>
@@ -82,6 +85,9 @@ public interface IXmlDownloaderService
     /// <remarks>
     /// Contrato: en fallo lógico del SAT NO lanza; regresa <c>Succeeded=false</c> con
     /// <c>Token</c> en null. Revisa <c>Succeeded</c> antes de continuar.
+    /// <para>Reutiliza el token vigente de la misma credencial y servicio hasta un minuto antes de su expiración;
+    /// en ese caso no llama al SAT y <c>RawRequest</c>/<c>RawResponse</c> llegan en null. El token se descarta
+    /// cuando el SAT lo rechaza (CodEstatus 300) o una operación falla sin CodEstatus.</para>
     /// </remarks>
     /// <param name="credential"></param>
     /// <param name="endpoints">Service endpoints to use for authentication. Defaults to CFDI endpoints if null.</param>
@@ -96,6 +102,9 @@ public interface IXmlDownloaderService
     /// <remarks>
     /// Contrato: en fallo lógico del SAT NO lanza; regresa <c>Succeeded=false</c> con
     /// <c>Token</c> en null. Revisa <c>Succeeded</c> antes de continuar.
+    /// <para>Reutiliza el token vigente de la misma credencial y servicio hasta un minuto antes de su expiración;
+    /// en ese caso no llama al SAT y <c>RawRequest</c>/<c>RawResponse</c> llegan en null. El token se descarta
+    /// cuando el SAT lo rechaza (CodEstatus 300) o una operación falla sin CodEstatus.</para>
     /// </remarks>
     /// <param name="credential"></param>
     /// <param name="cancellationToken"></param>

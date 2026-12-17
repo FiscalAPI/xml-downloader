@@ -14,6 +14,7 @@
  * ============================================================================
  */
 
+using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using Fiscalapi.Credentials.Common;
@@ -50,6 +51,7 @@ public class XmlDownloaderService : IXmlDownloaderService, IDisposable
     private readonly IVerifyService _verifyService;
     private readonly IDownloadService _downloadService;
     private readonly IFileStorageService _storageService;
+    private readonly SatTokenCache _tokenCache = SatTokenCache.Shared;
     
     private readonly bool _ownsServices;
     private bool _disposed;
@@ -246,12 +248,23 @@ public class XmlDownloaderService : IXmlDownloaderService, IDisposable
         
         // Configure algorithm for XML downloader (SHA1) before authenticating
         credential.ConfigureAlgorithmForXmlDownloader();
-        
-        var authResponse = await _authService.AuthenticateAsync(
-            credential: credential,
-            endpoints: _serviceEndpoints,
-            logger: _logger,
-            cancellationToken: cancellationToken);
+
+        var endpoints = _serviceEndpoints;
+        var (authResponse, reused) = await _tokenCache.GetOrAuthenticateAsync(
+            credential,
+            endpoints,
+            ct => _authService.AuthenticateAsync(
+                credential: credential,
+                endpoints: endpoints,
+                logger: _logger,
+                cancellationToken: ct),
+            cancellationToken);
+
+        if (reused)
+        {
+            _logger.LogInformation("Reusing SAT token. ServiceType: {ServiceType}, ValidTo: {ValidTo:O}",
+                endpoints.ServiceType, authResponse.ValidTo);
+        }
 
         Token = authResponse.Token;
         Credential = credential;
@@ -301,14 +314,14 @@ public class XmlDownloaderService : IXmlDownloaderService, IDisposable
         _logger.LogInformation("Creating download request for RFC: {Rfc}, ServiceType: {ServiceType}", 
             Credential!.Certificate.Rfc, _serviceEndpoints.ServiceType);
         
-        return await _queryService.CreateAsync(
+        return await ObserveSatResultAsync("SolicitaDescarga", _queryService.CreateAsync(
             credential: Credential!,
             authToken: Token!,
             parameters: parameters,
             endpoints: _serviceEndpoints,
             logger: _logger,
             cancellationToken: cancellationToken
-        );
+        ));
     }
 
     /// <summary>
@@ -321,14 +334,14 @@ public class XmlDownloaderService : IXmlDownloaderService, IDisposable
     {
         EnsureAuthToken();
 
-        return _verifyService.VerifyAsync(
+        return ObserveSatResultAsync("VerificaSolicitudDescarga", _verifyService.VerifyAsync(
             credential: Credential!,
             authToken: Token!,
             requestId: requestId,
             endpoints: _serviceEndpoints,
             logger: _logger,
             cancellationToken: cancellationToken
-        );
+        ));
     }
 
     /// <summary>
@@ -341,14 +354,14 @@ public class XmlDownloaderService : IXmlDownloaderService, IDisposable
     {
         EnsureAuthToken();
 
-        return _downloadService.DownloadAsync(
+        return ObserveSatResultAsync("Descargar", _downloadService.DownloadAsync(
             credential: Credential!,
             authToken: Token!,
             packageId: packageId,
             endpoints: _serviceEndpoints,
             logger: _logger,
             cancellationToken: cancellationToken
-        );
+        ));
     }
 
     /// <summary>
@@ -805,6 +818,47 @@ public class XmlDownloaderService : IXmlDownloaderService, IDisposable
             throw new InvalidOperationException("Credential is required. Please authenticate first.");
         }
     }
+
+    /// <summary>
+    /// Logs the SAT status of an operation and discards the cached token when the SAT rejected it, so the
+    /// next authentication obtains a new one. Must be called right after <see cref="EnsureAuthToken"/>.
+    /// </summary>
+    private async Task<TResponse> ObserveSatResultAsync<TResponse>(string operation, Task<TResponse> pending)
+        where TResponse : BaseResponse
+    {
+        var credential = Credential!;
+        var endpoints = _serviceEndpoints;
+        var tokenValue = Token!.Value!;
+
+        var response = await pending;
+        var (status, statusCode) = OperationStatus(response);
+
+        _logger.Log(status == SatStatus.RequestSucceeded ? LogLevel.Information : LogLevel.Warning,
+            "SAT {Operation} result. CodEstatus: {SatStatusCode}, Mensaje: {SatMessage}",
+            operation, statusCode, response.SatMessage);
+
+        if (IsTokenRejected(response.Succeeded, status, statusCode))
+        {
+            _tokenCache.Invalidate(credential, endpoints, tokenValue);
+            _logger.LogWarning("SAT {Operation} rejected the token or failed; the cached token is discarded. CodEstatus: {SatStatusCode}",
+                operation, statusCode);
+        }
+
+        return response;
+    }
+
+    // VerifyResponse hides SatStatus and SatStatusCode with its own (obsolete) properties, and those carry its CodEstatus.
+#pragma warning disable CS0618
+    private static (SatStatus Status, string? Code) OperationStatus(BaseResponse response) =>
+        response is VerifyResponse verify
+            ? (verify.SatStatus, verify.SatStatusCode)
+            : (response.SatStatus, response.SatStatusCode);
+#pragma warning restore CS0618
+
+    // 300 answers an invalid token; a fault or transport failure has no numeric CodEstatus and may hide the SAT's authentication exception.
+    private static bool IsTokenRejected(bool succeeded, SatStatus status, string? statusCode) =>
+        status == SatStatus.InvalidUser ||
+        (!succeeded && !int.TryParse(statusCode, NumberStyles.None, CultureInfo.InvariantCulture, out _));
 
     /// <summary>
     /// Disposes the service, releasing resources.

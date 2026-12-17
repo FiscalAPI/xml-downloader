@@ -82,23 +82,13 @@ public class AuthService : SatService, IAuthService
                 satResponse.IsSuccessStatusCode,
                 satResponse.HttpStatusCode);
 
-            // Log complete XML response for debugging
             if (!satResponse.IsSuccessStatusCode || string.IsNullOrWhiteSpace(satResponse.RawResponse))
             {
                 logger.LogError(
-                    "SAT authentication failed. RFC: {Rfc}, StatusCode: {StatusCode}, ReasonPhrase: {ReasonPhrase}, RawResponse: {RawResponse}",
+                    "SAT authentication failed. RFC: {Rfc}, StatusCode: {StatusCode}, ReasonPhrase: {ReasonPhrase}",
                     credential.Certificate.Rfc,
                     satResponse.HttpStatusCode,
-                    satResponse.ReasonPhrase,
-                    satResponse.RawResponse ?? "[Empty Response]");
-            }
-            else
-            {
-                logger.LogDebug(
-                    "SAT authentication raw response XML. RFC: {Rfc}, ResponseLength: {Length}, RawResponse: {RawResponse}",
-                    credential.Certificate.Rfc,
-                    satResponse.RawResponse?.Length ?? 0,
-                    satResponse.RawResponse);
+                    satResponse.ReasonPhrase);
             }
 
             // Map response 

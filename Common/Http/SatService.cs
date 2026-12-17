@@ -14,6 +14,7 @@
  * ============================================================================
  */
 
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -78,9 +79,11 @@ public abstract class SatService : IDisposable
             request.Headers.Add("Authorization", $@"WRAP access_token=""{token}""");
         }
 
+        var startedAt = Stopwatch.GetTimestamp();
+
         try
         {
-            LogRequest(request, url, action, payload);
+            _logger.LogDebug("SAT {Operation} request envelope: {RawRequest}", OperationName(action), payload);
 
             // Use ResponseHeadersRead to complete as soon as headers are received, allowing early error detection
             // This prevents waiting for the entire response body before detecting HTTP errors, which can help
@@ -89,7 +92,8 @@ public abstract class SatService : IDisposable
                 await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             var responseContent = await response.Content.ReadAsStringAsync(cancellationToken);
 
-            LogResponse(response, responseContent, url, action);
+            LogResponse(response, responseContent.Length, url, action, Stopwatch.GetElapsedTime(startedAt));
+            _logger.LogDebug("SAT {Operation} response envelope: {RawResponse}", OperationName(action), responseContent);
 
             return new SatResponse
             {
@@ -107,7 +111,7 @@ public abstract class SatService : IDisposable
         }
         catch (Exception ex)
         {
-            LogError(ex, url, action);
+            LogError(ex, url, action, Stopwatch.GetElapsedTime(startedAt));
             
             _logger.LogError(ex, "Error sending SOAP request to {Url} with action {Action}", url, action);
 
@@ -122,65 +126,32 @@ public abstract class SatService : IDisposable
     }
 
     /// <summary>
-    /// Logs the raw HTTP request details
+    /// Logs the outcome of a SOAP call. Its envelopes carry the token, the certificate and taxpayer data, so they are
+    /// only logged at Debug.
     /// </summary>
-    /// <param name="request">HttpRequestMessage to log</param>
-    /// <param name="url">Request URL</param>
-    /// <param name="soapAction">SOAP action header</param>
-    /// <param name="payload">Request payload</param>
-    private void LogRequest(HttpRequestMessage request, string url, string soapAction, string payload)
+    private void LogResponse(HttpResponseMessage response, int responseLength, string url, string soapAction,
+        TimeSpan elapsed)
     {
-        try
+        var operation = OperationName(soapAction);
+        var statusCode = (int)response.StatusCode;
+
+        if (response.IsSuccessStatusCode)
         {
-            var serverDateTime = DateTime.Now;
-            var serverTimeZone = TimeZoneInfo.Local;
-            var timestamp = $"{serverDateTime:yyyy-MM-dd HH:mm:ss} {serverTimeZone.Id}";
-            
-            _logger.LogInformation("SOAP Request - Endpoint: {Url}, HTTP Method: {Method}, Timestamp: {Timestamp}, RawRequest: {RawRequest}",
-                url, request.Method, timestamp, payload);
+            _logger.LogInformation(
+                "SAT {Operation} responded HTTP {StatusCode} in {ElapsedMs} ms. Endpoint: {Url}, ResponseLength: {ResponseLength}",
+                operation, statusCode, (long)elapsed.TotalMilliseconds, url, responseLength);
         }
-        catch (Exception ex)
+        else
         {
-            _logger.LogError(ex, "Error logging request");
+            _logger.LogError(
+                "SAT {Operation} responded HTTP {StatusCode} {ReasonPhrase} in {ElapsedMs} ms. Endpoint: {Url}, ResponseLength: {ResponseLength}",
+                operation, statusCode, response.ReasonPhrase, (long)elapsed.TotalMilliseconds, url, responseLength);
         }
     }
 
-    /// <summary>
-    /// Logs the raw HTTP response details
-    /// </summary>
-    /// <param name="response">HttpResponseMessage to log</param>
-    /// <param name="responseContent">Response content</param>
-    /// <param name="url">Original request URL</param>
-    /// <param name="soapAction">Original SOAP action</param>
-    private void LogResponse(HttpResponseMessage response, string responseContent, string url,
-        string soapAction)
-    {
-        try
-        {
-            var serverDateTime = DateTime.Now;
-            var serverTimeZone = TimeZoneInfo.Local;
-            var timestamp = $"{serverDateTime:yyyy-MM-dd HH:mm:ss} {serverTimeZone.Id}";
-            var statusCode = (int)response.StatusCode;
-            var rawResponse = string.IsNullOrEmpty(responseContent) ? "[Empty Response]" : responseContent;
-            
-            if (response.IsSuccessStatusCode)
-            {
-                _logger.LogInformation("SOAP Response - Endpoint: {Url}, HTTP Status Code: {StatusCode}, Timestamp: {Timestamp}, RawResponse: {RawResponse}",
-                    url, statusCode, timestamp, rawResponse);
-            }
-            else
-            {
-                _logger.LogError("SOAP Response - Endpoint: {Url}, HTTP Status Code: {StatusCode}, Timestamp: {Timestamp}, RawResponse: {RawResponse}",
-                    url, statusCode, timestamp, rawResponse);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error logging response");
-        }
-    }
+    private static string OperationName(string soapAction) => soapAction[(soapAction.LastIndexOf('/') + 1)..];
 
-    private void LogError(Exception ex, string url, string soapAction)
+    private void LogError(Exception ex, string url, string soapAction, TimeSpan elapsed)
     {
         try
         {
@@ -189,8 +160,8 @@ public abstract class SatService : IDisposable
             var timestamp = $"{serverDateTime:yyyy-MM-dd HH:mm:ss} {serverTimeZone.Id}";
             var innerExceptionMessage = ex.InnerException != null ? ex.InnerException.Message : null;
             
-            _logger.LogError(ex, "SOAP Error - Endpoint: {Url}, SOAP Action: {SoapAction}, Timestamp: {Timestamp}, Exception Type: {ExceptionType}, Message: {Message}, Inner Exception: {InnerException}",
-                url, soapAction, timestamp, ex.GetType().Name, ex.Message, innerExceptionMessage);
+            _logger.LogError(ex, "SOAP Error - Endpoint: {Url}, SOAP Action: {SoapAction}, Timestamp: {Timestamp}, ElapsedMs: {ElapsedMs}, Exception Type: {ExceptionType}, Message: {Message}, Inner Exception: {InnerException}",
+                url, soapAction, timestamp, (long)elapsed.TotalMilliseconds, ex.GetType().Name, ex.Message, innerExceptionMessage);
         }
         catch (Exception logEx)
         {
